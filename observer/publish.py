@@ -8,6 +8,14 @@ sends batches to the relay's ingest contract:
 * ``POST {url}/ingest/games/{id}`` with ``{"contract", "snapshot", "items"}`` stores a batch
   and returns the new cursor. Ingest is idempotent on ``(game, seq)``.
 
+A finished game can also carry its after-action story, its story-card PNGs and a public flag
+(D-132), each a ``PUT`` that replaces what the relay held, for a game the relay already has:
+
+* ``PUT {url}/ingest/games/{id}/story`` with ``{"contract": "amaw-observer-story-v1", "story",
+  "facts", "credit"}``;
+* ``PUT {url}/ingest/games/{id}/cards/{n}`` with the PNG bytes of card ``n``;
+* ``PUT {url}/ingest/games/{id}/visibility`` with ``{"public": bool}``.
+
 The relay holds the cursor, so a restarted publisher resumes where the relay stands. Connections
 are outbound only. A transient failure (network, 5xx, 429) is retried with backoff; a refusal
 (401, 413, 422) means the configuration or contract is wrong and raises :class:`PublishError`.
@@ -21,11 +29,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import asdict
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -35,7 +44,12 @@ from sqlalchemy import Engine
 
 from observer import feed as observer
 
+if TYPE_CHECKING:  # typing only: the after-action report is imported where it is used
+    from aar.facts import RunFacts
+    from aar.story import Story
+
 CONTRACT = "amaw-observer-ingest-v1"
+STORY_CONTRACT = "amaw-observer-story-v1"
 log = logging.getLogger("observer.publish")
 
 # Plain HTTP is accepted only to this machine (a relay under development); anything else would
@@ -45,6 +59,10 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 class PublishError(RuntimeError):
     """Publishing cannot go on: the configuration is missing or the relay refused a request."""
+
+
+class NotPublished(PublishError):
+    """The relay has no such game yet, so it cannot take its story, cards or visibility."""
 
 
 @dataclass(frozen=True)
@@ -78,6 +96,51 @@ def relay_settings() -> RelaySettings:
 
 def _client(settings: RelaySettings) -> httpx.Client:
     return httpx.Client(base_url=settings.url, timeout=httpx.Timeout(30.0, connect=10.0))
+
+
+def _put(client: httpx.Client, token: str, path: str, *,
+         content_type: str | None = None, **kwargs: Any) -> None:
+    """One replacing ``PUT``. A refusal raises :class:`PublishError`, an unknown game
+    :class:`NotPublished`; a transient failure propagates as httpx's own error."""
+    headers = {"Authorization": f"Bearer {token}"}
+    if content_type is not None:
+        headers["Content-Type"] = content_type
+    response = client.put(path, headers=headers, **kwargs)
+    if response.status_code == 404:
+        raise NotPublished(f"the relay has no game at {path}; publish it with amaw publish first")
+    if response.status_code in (401, 403, 413, 422):
+        raise PublishError(f"relay refused PUT {path}: {response.status_code} {response.text[:200]}")
+    response.raise_for_status()
+
+
+def story_body(story: Story, facts: RunFacts) -> dict[str, Any]:
+    """The story contract: what the cards show, as data, so a frontend can lead with the result.
+
+    ``story`` is the ``story-v1`` object exactly as the cards render it; ``facts`` are the counted
+    run facts behind the "how this game was played" card, never written by a model; ``credit`` is
+    the model line card 1 prints (#18, D-132).
+    """
+    names = {a.id: a.short for a in story.actors}
+    return {
+        "contract": STORY_CONTRACT,
+        "story": story.model_dump(mode="json"),
+        "facts": asdict(facts),
+        "credit": facts.model_credit(names, story.actor_noun),
+    }
+
+
+def put_story(client: httpx.Client, token: str, game_id: uuid.UUID | str, body: dict[str, Any]) -> None:
+    _put(client, token, f"/ingest/games/{game_id}/story", json=body)
+
+
+def put_card(client: httpx.Client, token: str, game_id: uuid.UUID | str, n: int, png: bytes) -> None:
+    _put(client, token, f"/ingest/games/{game_id}/cards/{n}", content=png,
+         content_type="image/png")
+
+
+def set_visibility(client: httpx.Client, token: str, game_id: uuid.UUID | str, public: bool) -> None:
+    """Mark a published game public (readable without the view key) or private again."""
+    _put(client, token, f"/ingest/games/{game_id}/visibility", json={"public": public})
 
 
 class Publisher:

@@ -16,6 +16,7 @@ if TYPE_CHECKING:  # typing only: the agent stack is imported lazily inside the 
     from aar.model import AfterActionReport
     from aar.story import Story
     from app.config import Settings
+    from observer.publish import RelaySettings
 
 
 @app.command()
@@ -36,6 +37,10 @@ def report(
     ),
     renarrate: bool = typer.Option(
         False, "--renarrate", help="With --narrate, ignore a saved narration.json."
+    ),
+    publish_story: bool = typer.Option(
+        False, "--publish",
+        help="Send the story (and, with --card, the card PNGs) to the relay in AMAW_RELAY_URL.",
     ),
 ) -> None:
     """Write an after-action report (report.md) for a game, from its export alone (TRD §34).
@@ -66,13 +71,17 @@ def report(
     report_path = target / "report.md"
     report_path.write_text(render_markdown(after_action), encoding="utf-8")
     typer.echo(f"wrote {report_path} (includes private material)")
-    if card:
-        story = _story_for_cards(after_action, record, target, narrate=narrate,
-                                 model=narrate_model, renarrate=renarrate)
-        _write_cards(story, record, after_action, target, video=not no_video)
-    elif narrate:
+    if narrate and not card:
         typer.echo("error: --narrate writes the story for the cards; add --card", err=True)
         raise typer.Exit(code=2)
+    relay = _relay_or_exit() if publish_story else None
+    if card or publish_story:
+        story = _story_for_cards(after_action, record, target, narrate=narrate,
+                                 model=narrate_model, renarrate=renarrate)
+        if card:
+            _write_cards(story, record, after_action, target, video=not no_video)
+        if relay is not None:
+            _send_story(relay, record, story, target)
 
 
 @app.command()
@@ -143,12 +152,22 @@ def publish(
         True, "--follow/--no-follow",
         help="Keep publishing until the game completes (default), or stop once caught up.",
     ),
+    story: bool = typer.Option(
+        True, "--story/--no-story",
+        help="Once the game is complete, also send its story and any card PNGs (default).",
+    ),
+    public: bool | None = typer.Option(
+        None, "--public/--private",
+        help="Make the game readable without the view key, or private again. Default: unchanged.",
+    ),
 ) -> None:
     """Publish a game's observer feed to the relay in AMAW_RELAY_URL (TRD §41.1).
 
     A finished game is backfilled; a running game is followed until it completes. The relay holds
-    the cursor, so publishing again resumes where it stopped. Published games include every
-    Actor's private material.
+    the cursor, so publishing again resumes where it stopped. A complete game also gets its story:
+    the saved narration beside its export when there is one, else the story built from the record,
+    plus any card PNGs already rendered there (D-132). Published games include every Actor's
+    private material; ``--public`` shows it to anyone with the game's address.
     """
     from sqlalchemy.exc import OperationalError
 
@@ -156,22 +175,20 @@ def publish(
     from app.game_service import GameNotFound
     from observer import publish as publishing
     from observer.feed import read_only_engine
+    from observer.feed import snapshot as observer_snapshot
 
     try:
         parsed = uuid.UUID(game_id)
     except ValueError as exc:
         typer.echo(f"error: {game_id!r} is not a valid game id", err=True)
         raise typer.Exit(code=2) from exc
-    try:
-        relay = publishing.relay_settings()
-    except publishing.PublishError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(code=2) from None
+    relay = _relay_or_exit()
     engine = read_only_engine(Settings().database_path)
     client = publishing._client(relay)
     try:
         publisher = publishing.Publisher(engine, parsed, client=client, token=relay.token)
         sent = publisher.run(follow=follow)
+        complete = observer_snapshot(engine, parsed)["game"]["status"] == "complete"
     except GameNotFound:
         typer.echo(f"error: no game {game_id}", err=True)
         raise typer.Exit(code=1) from None
@@ -185,6 +202,16 @@ def publish(
         client.close()
         engine.dispose()
     typer.echo(f"published {sent} item(s) to {relay.url} (cursor {publisher.cursor})")
+    if story and complete:
+        from aar.model import build_report
+
+        record = _build_export(game_id)
+        target = _default_export_path(Settings(), game_id).parent / f"{game_id}-aar"
+        chosen = _story_for_cards(build_report(record), record, target,
+                                  narrate=False, model=None, renarrate=False)
+        _send_story(relay, record, chosen, target)
+    if public is not None:
+        _set_visibility(relay, game_id, public)
 
 
 def _story_for_cards(
@@ -254,3 +281,57 @@ def _write_cards(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from None
     typer.echo("note: the cards may contain private diplomacy from the administrative export")
+
+
+def _relay_or_exit() -> RelaySettings:
+    """The relay settings, or exit 2 with what is missing."""
+    from observer import publish as publishing
+
+    try:
+        return publishing.relay_settings()
+    except publishing.PublishError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+
+def _send_story(relay: RelaySettings, record: dict, story: Story, target: Path) -> None:
+    """Send a finished game's story, then each card PNG found in ``target`` (D-132).
+
+    The relay replaces what it held, so re-sending after a new narration simply updates it.
+    Exits 1 when the relay refuses, or has no such game yet."""
+    from aar.facts import run_facts
+    from observer import publish as publishing
+
+    game_id = str(record["game"]["id"])
+    cards = sorted(target.glob("card-*.png"), key=lambda p: int(p.stem.split("-")[1]))
+    client = publishing._client(relay)
+    try:
+        publishing.put_story(client, relay.token, game_id, publishing.story_body(story, run_facts(record)))
+        for png in cards:
+            publishing.put_card(client, relay.token, game_id, int(png.stem.split("-")[1]),
+                                png.read_bytes())
+    except publishing.PublishError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    finally:
+        client.close()
+    kind = "narrated" if story.narrated else "record-built"
+    typer.echo(f"published the {kind} story and {len(cards)} card(s) for {game_id}")
+
+
+def _set_visibility(relay: RelaySettings, game_id: str, public: bool) -> None:
+    from observer import publish as publishing
+
+    client = publishing._client(relay)
+    try:
+        publishing.set_visibility(client, relay.token, game_id, public)
+    except publishing.PublishError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    finally:
+        client.close()
+    if public:
+        typer.echo(f"{game_id} is public: anyone with its address can read it, private "
+                   "Messages included")
+    else:
+        typer.echo(f"{game_id} is private: reading it needs the relay's view key")

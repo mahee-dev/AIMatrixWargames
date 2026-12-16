@@ -119,8 +119,12 @@ every Actor's private material: it is an operator's view, not an Actor's.
 To follow games from a browser, run the relay ([`amaw-relay`](https://github.com/mahee-dev/amaw-relay),
 FastAPI and PostgreSQL on your own server) and set `AMAW_RELAY_URL` and `AMAW_RELAY_TOKEN` in `.env`.
 Then `--publish` pushes the game to the relay as it plays, and `uv run amaw publish GAME_ID`
-backfills a finished game or follows a running one. Published games include every Actor's
-private material, as the export does. A relay that is down never affects the run.
+backfills a finished game or follows a running one. Once a game is complete, `amaw publish` also
+sends its story, so a frontend can lead with the result: the narrated story when `amaw report
+--card --narrate` has written one, else a story built from the record, plus any rendered cards
+(`amaw report GAME_ID --card --publish` re-sends them after a new narration). Published games
+include every Actor's private material, as the export does, and stay behind the relay's view key
+unless you pass `--public`. A relay that is down never affects the run.
 
 When it finishes, the command prints the game ID and writes the full record to
 `data/exports/GAME_ID.json`, beside the database:
