@@ -228,3 +228,40 @@ def test_run_watch_leaves_the_run_unchanged_and_closes_the_viewer(
     assert [h for h in root.handlers if type(h) is logging.StreamHandler] == [
         h for h in handlers_before if type(h) is logging.StreamHandler
     ]
+
+
+# --- screenshots ----------------------------------------------------------------------------
+
+
+def test_screenshots_draw_every_screen_of_the_final_frame(played, reader, tmp_path) -> None:
+    """``amaw watch --svg`` saves one SVG per screen, so docs show the real viewer (#38)."""
+    _, game_id = played
+    written = viewer.save_screenshots(reader, game_id, tmp_path, width=140, height=44)
+
+    assert [p.name for p in written] == [f"watch-{s}.svg" for s in viewer.SCREENS]
+    names = [a["name"] for a in observer.snapshot(reader, game_id)["actors"]]
+    for path in written:
+        svg = path.read_text(encoding="utf-8")
+        assert svg.startswith("<svg") and "COMPLETE" in svg
+    # The live screen lists every Actor.
+    live = written[0].read_text(encoding="utf-8").replace("&#160;", " ")
+    assert all(name.split()[0] in live for name in names)
+
+
+def test_screenshots_are_reproducible(played, reader, tmp_path) -> None:
+    """The same game gives the same files, so regenerated docs only change when the game does."""
+    _, game_id = played
+    first = [p.read_bytes() for p in viewer.save_screenshots(reader, game_id, tmp_path / "a")]
+    second = [p.read_bytes() for p in viewer.save_screenshots(reader, game_id, tmp_path / "b")]
+    assert first == second
+
+
+def test_cli_watch_svg_writes_the_screens(played, monkeypatch, tmp_path) -> None:
+    path, game_id = played
+    monkeypatch.setenv("AMAW_DATABASE_PATH", str(path))
+    result = CliRunner().invoke(amaw_cli.app, ["watch", str(game_id), "--svg", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in tmp_path.glob("*.svg")) == sorted(
+        f"watch-{s}.svg" for s in viewer.SCREENS
+    )
+    assert "private" in result.output  # the operator is reminded what the images show

@@ -25,6 +25,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from rich.console import Console, RenderableType
@@ -47,7 +48,7 @@ from observer.viewstate import (
 
 __all__ = [
     "DASHED", "FEED_LINES", "SCREENS", "STYLES", "FeedLine", "Ruling", "ViewState",
-    "describe", "render", "watch", "watch_in_background",
+    "describe", "render", "save_screenshots", "watch", "watch_in_background",
 ]
 
 
@@ -155,6 +156,43 @@ def _use_ascii(console: Console, ascii: bool | None) -> bool:
     if os.environ.get("AMAW_ASCII", "").strip() not in ("", "0"):
         return True
     return not (console.encoding or "").lower().replace("-", "").startswith("utf")
+
+
+def save_screenshots(
+    engine: Engine,
+    game_id: uuid.UUID,
+    out_dir: Path,
+    *,
+    width: int = 160,
+    height: int = 48,
+) -> list[Path]:
+    """Save the latest frame of every screen as ``watch-<screen>.svg`` in ``out_dir``.
+
+    Drawn by the same renderer as the live viewer, at a fixed size and from the feed alone, so
+    the same game always gives the same files. They show every Actor's private material, as the
+    viewer does (TRD §41.1).
+    """
+    import io
+
+    snapshot = observer.snapshot(engine, game_id)
+    items = observer.feed(engine, game_id)["items"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for screen in SCREENS:
+        state = ViewState()
+        state.take_snapshot(snapshot)
+        state.seed_effects(setup_effects(snapshot, items))
+        for item in items:
+            state.apply(item)
+        state.take_snapshot(snapshot)
+        console = Console(record=True, file=io.StringIO(), width=width, height=height,
+                          force_terminal=True, color_system="truecolor", legacy_windows=False)
+        console.print(render(state, screen=screen, height=height))
+        path = out_dir / f"watch-{screen}.svg"
+        # A fixed id keeps the SVG's internal class names stable between runs.
+        console.save_svg(str(path), title=f"amaw watch · {screen}", unique_id=f"amaw-{screen}")
+        written.append(path)
+    return written
 
 
 def watch(
