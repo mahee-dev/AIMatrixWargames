@@ -38,6 +38,26 @@ class FakeRelay:
         self.posts: list[dict] = []
         self.fail_next_after_storing = 0
         self.reject_with: int | None = None
+        self.stories: dict[str, dict] = {}
+        self.cards: dict[str, dict[int, bytes]] = {}
+        self.public: dict[str, bool] = {}
+
+    def put(self, game_id: str, rest: list[str], request: httpx.Request) -> httpx.Response:
+        """The story, card and visibility calls (D-132): only for a game already published."""
+        if game_id not in self.snapshots:
+            return httpx.Response(404, json={"detail": "no such game"})
+        if rest == ["story"]:
+            body = json.loads(request.content)
+            assert body["contract"] == "amaw-observer-story-v1"
+            self.stories[game_id] = body
+        elif rest[0] == "cards":
+            assert request.headers["content-type"] == "image/png"
+            self.cards.setdefault(game_id, {})[int(rest[1])] = request.content
+        elif rest == ["visibility"]:
+            self.public[game_id] = json.loads(request.content)["public"]
+        else:
+            return httpx.Response(404, json={"detail": "unknown call"})
+        return httpx.Response(200, json={"stored": True})
 
     def cursor(self, game_id: str) -> int:
         return max(self.items.get(game_id, {}), default=0)
@@ -49,6 +69,8 @@ class FakeRelay:
             return httpx.Response(self.reject_with, json={"detail": "rejected"})
         parts = request.url.path.strip("/").split("/")
         game_id = parts[2]
+        if request.method == "PUT":
+            return self.put(game_id, parts[3:], request)
         if request.method == "GET" and parts[-1] == "cursor":
             return httpx.Response(200, json={"cursor": self.cursor(game_id)})
         body = json.loads(request.content)
@@ -293,3 +315,140 @@ def test_run_publish_with_an_unreachable_relay_leaves_the_run_unchanged(
     assert plain.stdout == published.stdout
     assert "runner_options" in captured
     assert not [t for t in threading.enumerate() if t.name == "amaw-publish"]
+
+
+# --- the story, cards and public flag (D-132, TRD §41.1) -----------------------------------
+
+
+@pytest.fixture
+def relay_env(finished, monkeypatch, tmp_path):
+    """The CLI pointed at a fake relay, with exports written under a scratch directory."""
+    path, _ = finished
+    relay = FakeRelay()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AMAW_DATABASE_PATH", str(path))
+    monkeypatch.setenv("AMAW_RELAY_URL", "https://relay.test")
+    monkeypatch.setenv("AMAW_RELAY_TOKEN", TOKEN)
+    monkeypatch.setattr(publish, "_client", lambda settings: relay.client())
+    return relay
+
+
+def test_story_body_carries_the_story_the_facts_and_the_model_credit(canonical_export) -> None:
+    """The frontend gets what card 1 and card 5 show, as data (#18, D-132)."""
+    from aar.facts import run_facts
+    from aar.model import build_report
+    from aar.story import fallback_story
+
+    story = fallback_story(build_report(canonical_export), canonical_export)
+    body = publish.story_body(story, run_facts(canonical_export))
+
+    assert body["contract"] == "amaw-observer-story-v1"
+    assert body["story"]["schema_version"] == "story-v1"
+    assert body["story"]["result"]["headline"] == story.result.headline
+    assert body["story"]["narrated"] is False
+    assert body["facts"]["turns"] == run_facts(canonical_export).turns
+    assert isinstance(body["credit"], str)
+    json.dumps(body)  # plain JSON, nothing left for the relay to interpret
+
+
+def test_cli_publish_sends_the_story_of_a_finished_game(relay_env, finished) -> None:
+    _, game_id = finished
+    result = CliRunner().invoke(amaw_cli.app, ["publish", str(game_id)])
+
+    assert result.exit_code == 0, result.output
+    story = relay_env.stories[str(game_id)]
+    assert story["story"]["result"]["headline"]
+    assert story["story"]["narrated"] is False
+    assert "story" in result.output
+    # Visibility is left alone unless asked: a game stays private by default.
+    assert str(game_id) not in relay_env.public
+
+
+def test_cli_publish_reuses_a_saved_narration(relay_env, finished, canonical_export) -> None:
+    """A narrated story beside the export is what the frontend shows (D-132)."""
+    from aar.model import build_report
+    from aar.story import fallback_story
+    from app.config import Settings
+    from amaw_cli.exports import _build_export, _default_export_path
+
+    _, game_id = finished
+    record = _build_export(str(game_id))
+    story = fallback_story(build_report(record), record).model_copy(update={"narrated": True})
+    calls: list[str] = []
+
+    def saved(path: Path, rec: dict):
+        calls.append(str(path))
+        from aar.narrator import Narration
+        return Narration(story=story, errors=[], usage=[], cached=True)
+
+    import aar.narrator
+    original = aar.narrator.load_narration
+    aar.narrator.load_narration = saved
+    try:
+        result = CliRunner().invoke(amaw_cli.app, ["publish", str(game_id)])
+    finally:
+        aar.narrator.load_narration = original
+
+    assert result.exit_code == 0, result.output
+    expected = _default_export_path(Settings(), str(game_id)).parent / f"{game_id}-aar"
+    assert calls == [str(expected / "narration.json")]
+    assert relay_env.stories[str(game_id)]["story"]["narrated"] is True
+
+
+def test_cli_publish_no_story_sends_the_feed_only(relay_env, finished) -> None:
+    _, game_id = finished
+    result = CliRunner().invoke(amaw_cli.app, ["publish", str(game_id), "--no-story"])
+    assert result.exit_code == 0, result.output
+    assert relay_env.stories == {} and relay_env.snapshots
+
+
+def test_cli_publish_sends_no_story_for_an_unfinished_game(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "live.db"
+    game_id = _play(path, finish=False)
+    relay = FakeRelay()
+    monkeypatch.setenv("AMAW_DATABASE_PATH", str(path))
+    monkeypatch.setenv("AMAW_RELAY_URL", "https://relay.test")
+    monkeypatch.setenv("AMAW_RELAY_TOKEN", TOKEN)
+    monkeypatch.setattr(publish, "_client", lambda settings: relay.client())
+
+    result = CliRunner().invoke(amaw_cli.app, ["publish", str(game_id), "--no-follow"])
+
+    assert result.exit_code == 0, result.output
+    assert relay.stories == {}
+
+
+@pytest.mark.parametrize(("flag", "expected"), [("--public", True), ("--private", False)])
+def test_cli_publish_sets_the_games_visibility(relay_env, finished, flag, expected) -> None:
+    _, game_id = finished
+    result = CliRunner().invoke(amaw_cli.app, ["publish", str(game_id), flag])
+    assert result.exit_code == 0, result.output
+    assert relay_env.public[str(game_id)] is expected
+    if expected:
+        assert "anyone" in result.output  # the operator is told what public means
+
+
+def test_report_publish_sends_the_rendered_story_and_the_card_pngs(
+    relay_env, finished, monkeypatch
+) -> None:
+    import aar.capture
+
+    _, game_id = finished
+    CliRunner().invoke(amaw_cli.app, ["publish", str(game_id), "--no-story"])
+    monkeypatch.setattr(aar.capture, "capture_png",
+                        lambda html, png: png.write_bytes(b"\x89PNG" + png.name.encode()))
+    monkeypatch.setattr(aar.capture, "capture_mp4", lambda pages, mp4: None)
+
+    result = CliRunner().invoke(amaw_cli.app, ["report", str(game_id), "--card", "--publish"])
+
+    assert result.exit_code == 0, result.output
+    assert relay_env.stories[str(game_id)]["story"]["result"]["headline"]
+    cards = relay_env.cards[str(game_id)]
+    assert sorted(cards) == list(range(1, len(cards) + 1)) and len(cards) >= 4
+    assert cards[1] == b"\x89PNGcard-1.png"
+
+
+def test_report_publish_before_the_game_is_published_says_so(relay_env, finished) -> None:
+    _, game_id = finished
+    result = CliRunner().invoke(amaw_cli.app, ["report", str(game_id), "--publish"])
+    assert result.exit_code == 1
+    assert "amaw publish" in result.output

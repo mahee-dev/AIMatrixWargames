@@ -2,8 +2,8 @@
 
 ## Technical Requirements Document
 
-**Version:** 0.7.0 — Lean MVP + Scale Extension Contracts. Change history: `dev/DECISIONS.md`
-(latest D-122: §41.1 admits a read-only observer view, with an opt-in hosted publisher).
+**Version:** 0.8.0 — Lean MVP + Scale Extension Contracts. Change history: `dev/DECISIONS.md`
+(latest D-132: §41.1 publishes a finished game's story and cards, with a per-game public flag).
 **Status:** Governs architecture and scope where no specialist contract applies
 (`README.md` in this directory). The original v0.5.1 is archived in
 `dev/archive/docs/original-vision/`.  
@@ -1913,7 +1913,7 @@ automated behavioural personality scoring
 
 These may be added only after the benchmark demonstrates that the underlying games produce useful or interesting behaviour.
 
-## 41.1 Amendment: the observer view (D-122)
+## 41.1 Amendment: the observer view (D-122, D-132)
 
 An outside observer may follow a game live and replay it afterwards. This is a read-only,
 omniscient view for the operator and the people the operator shares it with. It is not a
@@ -1942,6 +1942,13 @@ Rules:
   note applies to published games exactly as it does to shared exports.
 - The relay and the external frontend are outside this repository and outside the engine. The
   publisher's ingest format, which carries the feed's item shapes, is the contract between them.
+- A finished game may also carry its after-action story (contract `amaw-observer-story-v1`: the
+  `story-v1` object and the counted run facts) and its story-card PNGs, so the frontend can
+  present the result first. Both are derived from the admin export, carry private diplomacy like
+  the feed, and are sent only by an explicit `amaw publish` or `amaw report --card --publish`,
+  never by `amaw run --publish` (D-132).
+- A published game is private to the relay's view key unless the operator marks it public with
+  `amaw publish --public`; a public game is readable by anyone with its address.
   The relay's PostgreSQL storage and SSE stream do not bring PostgreSQL or SSE into the core
   above.
 

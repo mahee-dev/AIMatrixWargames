@@ -19,6 +19,23 @@ silent.
 
 ---
 
+### D-132 — Published games carry their after-action story, cards and a public flag
+**Date:** 2026-12-16 · **Status:** accepted · owner direction
+**Context:** The external frontend should present a game result first (answer, then background
+and challenge), as the story cards do. The relay only receives the observer feed and snapshot,
+so the frontend has no story to show, no card images for link previews, and only a relay-wide
+choice between closed and open reads.
+**Decision:** The publisher gains two calls beside the feed, both opt-in from the operator's
+machine. `amaw publish` sends a finished game's story (`story-v1`, narrated when a valid
+`narration.json` exists, else built from the record) with its counted run facts, under contract
+`amaw-observer-story-v1`; `amaw report --card --publish` sends the story it rendered and the
+card PNGs. `amaw publish --public/--private` sets a per-game flag: the relay serves a public game
+without a view key and keeps every other game behind it. The story is derived from the admin
+export and carries private diplomacy (the "behind closed doors" quotes), exactly like the feed.
+**Consequence:** TRD §41.1 moves to 0.8.0 and names the story contract. `amaw run --publish`
+sends no story: narration is a separate, paid step. Marking a game public publishes every
+Actor's private material in it to anyone with the link; the default stays private.
+
 ### D-131 — The three largest modules are unwieldy and are split, by moves only (#50, #51, #52)
 **Date:** 2026-10-11 · **Status:** accepted
 **Context:** TRD §5 says to refactor when files become unwieldy, not before. Three modules now
