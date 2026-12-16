@@ -94,6 +94,10 @@ def watch(
     ascii_only: bool = typer.Option(
         False, "--ascii", help="Draw with plain ASCII, for terminals without Unicode."
     ),
+    svg: Path | None = typer.Option(
+        None, "--svg",
+        help="Save the latest frame of all four screens as SVG files in this directory, and exit.",
+    ),
 ) -> None:
     """Watch a game in the terminal: follow a running game or replay a finished one.
 
@@ -124,6 +128,13 @@ def watch(
         raise typer.Exit(code=2)
     engine = read_only_engine(Settings().database_path)
     try:
+        if svg is not None:
+            from observer.watch import save_screenshots
+
+            for path in save_screenshots(engine, parsed, svg):
+                typer.echo(f"wrote {path}")
+            typer.echo("note: the screens show every Actor's private material")
+            return
         run_viewer(engine, parsed, replay=False if final else None, speed=speed, step=step,
                    screen=screen, ascii=True if ascii_only else None)
     except GameNotFound:

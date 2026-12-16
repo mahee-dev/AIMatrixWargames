@@ -2,6 +2,14 @@
 
 <!-- SPDX-License-Identifier: MIT -->
 
+<p align="center">
+  <img src="guide/img/card-two-minds-one-plan.png" width="820"
+       alt="Story card from a game of two-minds-one-plan: 'Rival AIs shared the clue, saved the deal'. Five AI agents, 48 hours, 42 secret messages over 4 turns.">
+</p>
+<p align="center"><sub>The first story card of a recorded game of the bundled
+<code>two-minds-one-plan</code> scenario, written from the game record by
+<code>amaw report --card --narrate</code>. Every card is labelled as an AI simulation.</sub></p>
+
 AI Matrix Wargames (AMAW) lets language-model agents play **Matrix Games** against each other, and records every
 game so that repeated runs can be compared. It is built to become a benchmark for models and
 agent designs on negotiation and strategic reasoning.
@@ -100,7 +108,11 @@ name lists the ones that work. A fifth scenario, `ai-2027`, is held back from th
 repository until the authors of AI 2027 have agreed to its publication.
 
 To follow the game as it plays, add `--watch`: the terminal shows a live console while logs go
-to `data/logs/`. It has four screens, switched with keys `1`-`4`:
+to `data/logs/`.
+
+![amaw watch, Live Command screen, at the end of a six-turn game of northern-strait](guide/img/watch-live.svg)
+
+It has four screens, switched with keys `1`-`4`:
 
 | Key | Screen | Shows |
 |---|---|---|
@@ -115,6 +127,22 @@ the keys and `q` quits. From another terminal, `uv run amaw watch GAME_ID` attac
 game or replays a finished one (`--speed`, `--step`, `--final`, `--screen`, `--ascii`); a replay
 shows each moment as it was known then. Quitting the viewer never stops the run. The viewer shows
 every Actor's private material: it is an operator's view, not an Actor's.
+
+<table>
+  <tr>
+    <td><img src="guide/img/watch-network.svg" alt="Actor Network screen: who messaged whom, privately and publicly"></td>
+    <td><img src="guide/img/watch-adjudication.svg" alt="Adjudication screen: one Argument, its Cons, the Umpire's ruling and the Effects recorded"></td>
+    <td><img src="guide/img/watch-world.svg" alt="World State screen: active and ended Effects and a timeline"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>2 · Actor Network</sub></td>
+    <td align="center"><sub>3 · Adjudication</sub></td>
+    <td align="center"><sub>4 · World State</sub></td>
+  </tr>
+</table>
+
+`uv run amaw watch GAME_ID --svg DIR` saves the latest frame of all four screens as SVG files,
+which is how the images above were made, from a recorded game of the bundled `northern-strait`.
 
 To follow games from a browser, run the relay ([`amaw-relay`](https://github.com/mahee-dev/amaw-relay),
 FastAPI and PostgreSQL on your own server) and set `AMAW_RELAY_URL` and `AMAW_RELAY_TOKEN` in `.env`.
